@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from starlette.responses import Response
 
 from . import analytics, monitoring, quality
+from .security import require_api_key
 from .db import get_db, init_db
 from .merge import merge_record
 from .connectors.base import Connector, Record
@@ -26,7 +27,8 @@ async def lifespan(app):
     yield
 
 
-app = FastAPI(title="RevenueOS", description="Unified revenue data infrastructure", lifespan=lifespan)
+app = FastAPI(title="RevenueOS", description="Unified revenue data infrastructure", lifespan=lifespan,
+              dependencies=[Depends(require_api_key)])
 PRIORITIES = {"hubspot": 5, "enrichment": 3, "outreach": 2, "product": 1}
 
 

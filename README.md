@@ -1,7 +1,7 @@
 # RevenueOS — Unified Revenue Data Infrastructure
 
 [![CI](https://github.com/anushav-20/revenueos/actions/workflows/ci.yml/badge.svg)](https://github.com/anushav-20/revenueos/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-8%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-11%20passing-brightgreen)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -140,7 +140,7 @@ curl localhost:8000/companies
 curl localhost:8000/quality/report
 ```
 
-Interactive API docs are served at `http://localhost:8000/docs`.
+Interactive API docs are served at `http://localhost:8000/docs`. To require a key, start with `API_KEY=mysecret` and send `-H 'X-API-Key: mysecret'`.
 
 ## Scripts
 
@@ -169,7 +169,7 @@ tests              # Pytest suite
 
 ## Testing
 
-**8 automated tests** run in CI on every push and pull request.
+**11 automated tests** run in CI on every push and pull request.
 
 | Layer | Examples |
 | --- | --- |
@@ -179,6 +179,7 @@ tests              # Pytest suite
 | **Quality and AI** | Industry classification, email validity, contact-to-company linking, quality report |
 | **Sync** | Only changed records are pushed; failures retry next run |
 | **Monitoring and analytics** | Freshness, audit log, funnel, win rate, cycle time, pipeline stats, token bucket |
+| **Authentication** | Off by default; 401 for a missing or wrong key; `/health`, `/metrics` and docs stay public |
 
 ```bash
 pytest -q
@@ -191,7 +192,8 @@ Tests run fully offline against in-memory SQLite. External services (Claude, Hub
 - Secrets come from environment variables; none are committed.
 - SQLAlchemy parameterised queries; webhook bodies are handled per record so one bad event cannot break a batch.
 - Every ingest and webhook writes an audit entry.
-- **Not included yet:** webhook authentication and API authentication (see Future improvements).
+- **API key authentication:** set `API_KEY` and every route except `/health`, `/metrics` and the docs requires an `X-API-Key` header (constant-time comparison). It is off by default for local development. In Swagger UI use the **Authorize** button.
+- **Not included yet:** per-source webhook signatures and per-user accounts (see Future improvements).
 
 ## Configuration
 
@@ -200,6 +202,7 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite:///./revenueos.db` | Database connection |
+| `API_KEY` | _(empty)_ | Empty = no authentication; set to require the `X-API-Key` header |
 | `ANTHROPIC_API_KEY` | _(empty)_ | Empty = rule-based enrichment |
 | `HUBSPOT_TOKEN` | _(empty)_ | HubSpot private-app token |
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
@@ -213,7 +216,7 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 
 ## Future improvements
 
-1. **Webhook and API authentication.**
+1. **Per-source webhook signatures and per-user accounts.**
 2. **Alembic migrations** and incremental materialised views for analytics.
 3. **Outreach and product-analytics connectors** for specific vendors (the REST connector is generic today).
 4. **Delete handling** and record history (slowly-changing dimensions).

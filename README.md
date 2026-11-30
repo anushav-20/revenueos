@@ -1,7 +1,7 @@
 # RevenueOS — Unified Revenue Data Infrastructure
 
 [![CI](https://github.com/anushav-20/revenueos/actions/workflows/ci.yml/badge.svg)](https://github.com/anushav-20/revenueos/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-11%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-22%20total-brightgreen)
 ![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-0.11x-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
@@ -17,14 +17,14 @@ RevenueOS connects CRM, outreach, product analytics and activity data into one r
 4. **Operations:** pipeline run history, data-freshness checks, alerts, sync history and an audit log.
 5. **Revenue intelligence:** funnel, conversion, win rate, sales cycle and engagement reports.
 
-> **Stack:** Python 3.12 · FastAPI · SQLAlchemy 2 · PostgreSQL · Pandas · RapidFuzz · Celery + Redis (Prefect or Airflow compatible) · Claude API · HubSpot API · Prometheus + Grafana · Docker · Pytest · GitHub Actions
+> **Stack:** Python 3.12 · FastAPI · SQLAlchemy 2 · PostgreSQL · Pandas · RapidFuzz · Apache Airflow 3 (DAG) · Celery + Redis · Claude API · HubSpot API · Prometheus + Grafana · Docker · Pytest · GitHub Actions
 
 **Two ways to run it:**
 
 | Mode | What runs | Use it for |
 | --- | --- | --- |
 | **Offline mode** (default) | SQLite, fake connectors in tests, rule-based enrichment | Reviewers: clone and run `pytest` |
-| **Live mode** | Postgres, Celery beat, HubSpot and REST connectors | Real scheduled ingestion |
+| **Live mode** | Postgres, an Airflow DAG or Celery beat, HubSpot and REST connectors | Real scheduled ingestion |
 
 ---
 
@@ -35,9 +35,11 @@ RevenueOS connects CRM, outreach, product analytics and activity data into one r
 - [Features](#features)
 - [How it works (diagrams)](#how-it-works)
 - [Quick start](#quick-start)
+- [API reference](#api-reference)
 - [Scripts](#scripts)
 - [Project structure](#project-structure)
 - [Testing](#testing)
+- [Verification status](#verification-status)
 - [Security](#security)
 - [Configuration](#configuration)
 - [Deployment](#deployment)
@@ -82,10 +84,13 @@ These are real screenshots of the running API: Swagger UI (`/docs`) calling the 
 | **Ingestion** | Pagination, incremental cursor, per-record error isolation, retry with backoff |
 | **Entity resolution** | Match by external id, domain, then exact or fuzzy name; contacts by email |
 | **Conflict resolution** | Per-field source priority and recency; `/conflicts` shows what was kept and rejected |
+| **Data lineage** | `lineage_events` records every `set`, `override` and `rejected` field value with old and new value, source, external id and pipeline run. `/lineage/{company|contact}/{id}` shows where each value came from; `/runs/{id}/lineage` shows everything one run changed |
 | **Data quality** | Email validation (including disposable domains), completeness scores, `/quality/report` |
-| **AI enrichment** | Industry classification, company summary, activity categorisation (Claude with rule-based fallback) |
-| **Outbound sync** | Pushes only changed records, records failures, retries them on the next run |
-| **Monitoring** | `/monitoring/pipelines`, `/monitoring/freshness`, `/monitoring/alerts`, `/audit`, Prometheus |
+| **AI enrichment** | Industry classification, company summary, activity categorisation (Claude with rule-based fallback; the answer must be an allowed label) |
+| **Airflow DAG** | `dags/revenueos_ingest.py`: hourly, one mapped task per source with 3 retries and exponential backoff, then a quality refresh, then a freshness gate that fails the run when data is stale or a source failed |
+| **Monitoring** | Run history, freshness and failure alerts via the API, plus Prometheus metrics: `revenueos_pipeline_runs_total`, `_records_total`, `_duration_seconds`, `revenueos_source_freshness_minutes` |
+| **Signed webhooks** | `WEBHOOK_SECRETS` enables per-source signature checks (HubSpot v3 for `hubspot`, HMAC for the rest) |
+| **Outbound sync** | `app/sync.py` pushes only changed records, records failures and retries them on the next run (library function, not exposed as an endpoint) |
 | **Revenue intelligence** | `/analytics/revenue`: funnel, conversion, win rate, cycle time, by-source results, top engaged accounts |
 
 ## How it works
@@ -99,14 +104,19 @@ flowchart LR
     H([HubSpot]) --> C
     O([Outreach tool]) --> C
     P([Product analytics]) --> C
-    WH([Webhooks]) --> M
+    AF[[Airflow DAG<br/>hourly, retries]] --> C
+    WH([Signed webhooks]) --> M
     C[Connectors<br/>paginate · throttle · retry] --> M[Merge engine<br/>match + resolve conflicts]
-    M --> DB[(Unified database)]
+    M --> DB[(PostgreSQL)]
+    M --> LIN[(Lineage events<br/>source + run)]
     M --> AI[AI enrichment]
     DB --> Q[Quality scores]
     DB --> SY[Outbound sync]
     DB --> AN[Revenue analytics]
     C --> MON[[Run history · freshness · alerts]]
+    MON --> PR[Prometheus metrics]
+    AF --> G{Freshness gate}
+    G -- stale or failed --> FAIL([DAG run fails])
 ```
 
 Every source feeds the same merge engine, whether it arrives by scheduled pull or by webhook, so the same matching and conflict rules always apply.
@@ -142,58 +152,106 @@ curl localhost:8000/quality/report
 
 Interactive API docs are served at `http://localhost:8000/docs`. To require a key, start with `API_KEY=mysecret` and send `-H 'X-API-Key: mysecret'`.
 
+## API reference
+
+Interactive docs: `/docs` (Swagger UI) and `/openapi.json`. Send `X-API-Key` when `API_KEY` is set.
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| GET | `/health`, `/metrics` | Liveness and Prometheus metrics (public) |
+| POST | `/webhooks/{source}` | Receive `[{entity, id, data}]` events (signed when a secret is set) |
+| GET | `/companies`, `/contacts` | Unified records with quality scores |
+| GET | `/quality/report` | Quality metrics, invalid emails, incomplete companies |
+| GET | `/conflicts` | What was kept and rejected, and from which source |
+| GET | `/lineage/{company|contact}/{id}` | Field history (`?field=employees`) |
+| GET | `/runs/{id}/lineage` | Everything one pipeline run changed |
+| GET | `/monitoring/pipelines`, `/monitoring/freshness`, `/monitoring/alerts` | Run stats, data freshness, failure and staleness alerts |
+| GET | `/sync/history`, `/audit` | Sync results and audit trail |
+| GET | `/analytics/revenue` | Funnel, win rate, cycle time, by-source results |
+
+```bash
+curl -XPOST localhost:8000/webhooks/hubspot -H 'content-type: application/json' \
+  -d '[{"entity":"company","id":"1","data":{"name":"Acme Inc","domain":"acme.com","employees":120}}]'
+curl localhost:8000/companies
+curl 'localhost:8000/lineage/company/1?field=employees'   # which source set it, and when
+curl localhost:8000/monitoring/alerts
+curl localhost:8000/analytics/revenue
+```
+
 ## Scripts
 
 | Command | Description |
 | --- | --- |
-| `pytest -q` | Run all tests |
+| `pytest -q` | Run all tests (Postgres and Airflow tests skip unless configured) |
 | `uvicorn app.main:app --reload` | Start the API |
-| `celery -A app.tasks.celery worker --beat` | Run scheduled ingestion |
+| `celery -A app.tasks.celery worker --beat` | Scheduled ingestion without Airflow |
+| `pip install -r requirements-airflow.txt` | Install Airflow to run the DAG and its test |
 | `docker compose up --build` | API, worker, Postgres, Redis, Prometheus, Grafana |
 
 ## Project structure
 
 ```text
-app/connectors/    # Base connector, token bucket, HubSpot and REST connectors
-app/pipeline.py    # Incremental ingestion with retry and run records
-app/merge.py       # Entity resolution and conflict resolution
-app/quality.py     # Validation and quality scores
-app/ai.py          # Industry, summary and activity classification
-app/sync.py        # Outbound change-only sync
-app/monitoring.py  # Freshness and alerts
-app/analytics.py   # Funnel and revenue reports
-app/models.py      # Unified schema, sync state, run history, audit
-app/main.py        # FastAPI routes, webhooks, metrics
-tests              # Pytest suite
+app/connectors/           # Base connector, token bucket, HubSpot and REST connectors
+app/pipeline.py           # Incremental ingestion with retry, run records and Prometheus metrics
+app/merge.py              # Entity resolution, conflict resolution and lineage
+app/jobs.py               # Ingest, quality and freshness-gate jobs shared by Celery and Airflow
+dags/revenueos_ingest.py  # Airflow DAG
+app/quality.py            # Validation and quality scores
+app/ai.py                 # Industry, summary and activity classification
+app/sync.py               # Outbound change-only sync
+app/monitoring.py         # Freshness and alerts
+app/analytics.py          # Funnel and revenue reports
+app/security.py           # API key and webhook signatures
+app/models.py             # Unified schema, lineage, sync state, run history, audit
+app/main.py               # FastAPI routes, webhooks, metrics
+tests                     # Pytest suite (Postgres and Airflow tests are separate CI jobs)
 ```
 
 ## Testing
 
-**11 automated tests** run in CI on every push and pull request.
+**22 automated tests**: 20 run in the main CI job, 1 needs PostgreSQL and 1 needs Airflow, each in its own CI job.
 
-| Layer | Examples |
+| Layer | What is checked |
 | --- | --- |
 | **Entity resolution** | Cross-source duplicates merge; priority conflict resolution; lower priority never overrides |
 | **Ingestion** | Pagination, incremental cursor, retry, rate limits, idempotent re-runs, bad-record isolation |
-| **Reliability** | Permanent failure is recorded and raises an alert |
-| **Quality and AI** | Industry classification, email validity, contact-to-company linking, quality report |
-| **Sync** | Only changed records are pushed; failures retry next run |
-| **Monitoring and analytics** | Freshness, audit log, funnel, win rate, cycle time, pipeline stats, token bucket |
-| **Authentication** | Off by default; 401 for a missing or wrong key; `/health`, `/metrics` and docs stay public |
+| **Lineage** | `set` → `override` → `rejected` with old and new values, source and run id; webhook changes traced to a webhook run; per-run change summary; 404s |
+| **Metrics** | Prometheus exposes run, record, duration and freshness series after a run |
+| **Jobs and Celery** | Ingest job, quality refresh, freshness gate fails on a failed source; Celery task retries twice then succeeds |
+| **HubSpot** (mock HTTP transport) | Pagination, 429 with `Retry-After` honoured, bearer token, cursor saved for the next run |
+| **Signed webhooks** | Per-source secrets; unsigned source still needs the API key; HubSpot v3 signature helper |
+| **Reliability and quality** | Permanent failure raises an alert; email validity, AI classification, quality report; Claude path with a fake client |
+| **Sync, monitoring, analytics** | Only changed records pushed, failures retried, freshness, audit, funnel and win rate |
+| **Authentication** | Off by default; 401 for a missing or wrong key; public paths stay public |
+| **Airflow DAG** (CI job) | DagBag imports with no errors; tasks, retries, exponential backoff, `catchup=False`, dependencies |
+| **PostgreSQL** (CI job) | Incremental ingestion, conflicts, lineage and idempotency on a real PostgreSQL |
 
 ```bash
 pytest -q
 ```
 
-Tests run fully offline against in-memory SQLite. External services (Claude, HubSpot, Slack) are replaced by fakes or by the built-in fallbacks.
+Tests run offline against in-memory SQLite. Claude is replaced by a fake client and HubSpot, Slack and Gmail by mock HTTP transports; nothing in the suite calls a real external service.
+
+## Verification status
+
+What has been proven, and how. Anything marked "never run" works against fakes only.
+
+| Area | Status |
+| --- | --- |
+| Ingestion, conflicts, lineage, quality, analytics, metrics | Tests pass locally and in CI |
+| Airflow DAG | Parsed by real Airflow 3.4 (DagBag) in a test and in its own CI job. Never scheduled on a running Airflow server |
+| PostgreSQL | Tested in the CI `postgres` job; the schema also compiles against the PostgreSQL dialect locally |
+| HubSpot connector | Pagination, rate limits and cursors tested with a mock HTTP transport; never run against a real HubSpot account |
+| Claude API | Wiring and label validation tested with a fake client; never called for real |
 
 ## Security
 
 - Secrets come from environment variables; none are committed.
+- **API key authentication:** set `API_KEY` and every route except `/health`, `/metrics` and the docs requires an `X-API-Key` header (constant-time comparison). Off by default. Use **Authorize** in Swagger UI.
+- **Webhook signatures:** `WEBHOOK_SECRETS=hubspot=...,outreach=...` requires a valid signature for those sources (HubSpot v3 for `hubspot`, `X-Signature: sha256=<HMAC>` otherwise); a signed source does not need the API key.
 - SQLAlchemy parameterised queries; webhook bodies are handled per record so one bad event cannot break a batch.
-- Every ingest and webhook writes an audit entry.
-- **API key authentication:** set `API_KEY` and every route except `/health`, `/metrics` and the docs requires an `X-API-Key` header (constant-time comparison). It is off by default for local development. In Swagger UI use the **Authorize** button.
-- **Not included yet:** per-source webhook signatures and per-user accounts (see Future improvements).
+- Every ingest and webhook writes an audit entry and lineage events.
+- **Not included yet:** per-user accounts.
 
 ## Configuration
 
@@ -202,9 +260,12 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `DATABASE_URL` | `sqlite:///./revenueos.db` | Database connection |
-| `API_KEY` | _(empty)_ | Empty = no authentication; set to require the `X-API-Key` header |
+| `API_KEY` | _(empty)_ | Empty = no authentication |
+| `WEBHOOK_SECRETS` | _(empty)_ | `source=secret,...` enables signature checks per source |
+| `PUBLIC_BASE_URL` | _(empty)_ | Public URL used to verify HubSpot signatures behind a proxy |
 | `ANTHROPIC_API_KEY` | _(empty)_ | Empty = rule-based enrichment |
 | `HUBSPOT_TOKEN` | _(empty)_ | HubSpot private-app token |
+| `REVENUEOS_SOURCES` | `hubspot` | Sources the Airflow DAG ingests (comma separated) |
 | `REDIS_URL` | `redis://localhost:6379/0` | Celery broker |
 
 ## Deployment
@@ -216,12 +277,12 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 
 ## Future improvements
 
-1. **Per-source webhook signatures and per-user accounts.**
+1. **Per-user accounts** for the API.
 2. **Alembic migrations** and incremental materialised views for analytics.
-3. **Outreach and product-analytics connectors** for specific vendors (the REST connector is generic today).
-4. **Delete handling** and record history (slowly-changing dimensions).
+3. **Vendor connectors** for outreach and product analytics (the REST connector is generic today).
+4. **Delete handling** and slowly-changing history for companies.
 5. **Grafana dashboards** committed as JSON.
-6. **Prefect or Airflow DAG** wrappers around `run_connector`.
+6. **Run the DAG on a real Airflow deployment** with alerting callbacks.
 
 ## Further documentation
 

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from .ai import categorize_activity, classify_industry, summarize_company
 from .connectors.base import Connector, Record
-from .models import Activity, AuditLog, Company, Conflict, Contact, ExternalRef, Opportunity
+from .models import Activity, AuditLog, Company, Conflict, Contact, ExternalRef, LineageEvent, Opportunity
 from .normalize import normalize_domain, normalize_email, normalize_name, to_int
 
 def _norm_company(d: dict) -> dict:
@@ -22,7 +22,14 @@ def _norm_contact(d: dict) -> dict:
     return {"email": normalize_email(d.get("email")), "name": d.get("name") or None, "title": d.get("title") or None}
 
 
-def _apply(db: Session, obj, entity: str, new: dict, source: str, prio: int, at: datetime, prios: dict[str, int]):
+def _trace(db: Session, entity: str, obj, field: str, action: str, old, new, source: str, trace: dict | None):
+    db.add(LineageEvent(entity=entity, entity_id=obj.id, field=field, action=action,
+                        old_value=None if old is None else str(old), new_value=None if new is None else str(new),
+                        source=source, external_id=(trace or {}).get("external_id"), run_id=(trace or {}).get("run_id")))
+
+
+def _apply(db: Session, obj, entity: str, new: dict, source: str, prio: int, at: datetime, prios: dict[str, int],
+           trace: dict | None = None):
     meta = dict(obj.field_meta or {})
     for f, v in new.items():
         if v is None:
@@ -31,6 +38,7 @@ def _apply(db: Session, obj, entity: str, new: dict, source: str, prio: int, at:
         m = meta.get(f)
         if cur is None:
             setattr(obj, f, v); meta[f] = {"source": source, "at": at.isoformat(), "prio": prio}
+            _trace(db, entity, obj, f, "set", None, v, source, trace)
             continue
         if cur == v:
             continue
@@ -43,6 +51,7 @@ def _apply(db: Session, obj, entity: str, new: dict, source: str, prio: int, at:
                         rejected=str(rej), rejected_source=rs))
         if wins:
             setattr(obj, f, v); meta[f] = {"source": source, "at": at.isoformat(), "prio": prio}
+        _trace(db, entity, obj, f, "override" if wins else "rejected", cur, v, source, trace)
     obj.field_meta = meta
 
 
@@ -67,7 +76,8 @@ def _find_company(db: Session, n: dict) -> Company | None:
     return None
 
 
-def merge_record(db: Session, rec: Record, conn: Connector):
+def merge_record(db: Session, rec: Record, conn: Connector, run_id: int | None = None):
+    trace = {"run_id": run_id, "external_id": rec.external_id}
     at = rec.updated_at or datetime.now(timezone.utc)
     ref = _ref(db, conn.source, rec.entity, rec.external_id)
     if rec.entity == "company":
@@ -78,9 +88,9 @@ def merge_record(db: Session, rec: Record, conn: Connector):
         if obj is None:
             obj = Company(name=n["name"], normalized_name=normalize_name(n["name"]), field_meta={})
             db.add(obj); db.flush()
-            _apply(db, obj, "company", {k: n[k] for k in ("name", "domain", "industry", "employees", "country")}, conn.source, conn.priority, at, {})
+            _apply(db, obj, "company", {k: n[k] for k in ("name", "domain", "industry", "employees", "country")}, conn.source, conn.priority, at, {}, trace=trace)
         else:
-            _apply(db, obj, "company", n, conn.source, conn.priority, at, {})
+            _apply(db, obj, "company", n, conn.source, conn.priority, at, {}, trace=trace)
             obj.normalized_name = normalize_name(obj.name)
         if not obj.industry:  # AI enrichment of gaps
             obj.industry = classify_industry(f"{obj.name} {rec.data.get('description', '')}")
@@ -91,7 +101,7 @@ def merge_record(db: Session, rec: Record, conn: Connector):
         obj = db.get(Contact, ref.entity_id) if ref else (db.scalar(select(Contact).where(Contact.email == n["email"])) if n["email"] else None)
         if obj is None:
             obj = Contact(field_meta={}); db.add(obj); db.flush()
-        _apply(db, obj, "contact", n, conn.source, conn.priority, at, {})
+        _apply(db, obj, "contact", n, conn.source, conn.priority, at, {}, trace=trace)
         cdom = rec.data.get("company_domain") or (n["email"].split("@")[1] if n["email"] else None)
         if cdom and not obj.company_id:
             co = db.scalar(select(Company).where(Company.domain == normalize_domain(cdom)))

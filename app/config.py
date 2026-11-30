@@ -9,6 +9,9 @@ class Settings:
     hubspot_token: str | None = os.getenv("HUBSPOT_TOKEN")
     hubspot_webhook_secret: str = os.getenv("HUBSPOT_WEBHOOK_SECRET", "")
     slack_webhook_url: str | None = os.getenv("SLACK_WEBHOOK_URL")
+    webhook_secrets: dict = dict(  # WEBHOOK_SECRETS="hubspot=abc,outreach=def"
+        kv.split("=", 1) for kv in os.getenv("WEBHOOK_SECRETS", "").split(",") if "=" in kv)
+    public_base_url: str | None = os.getenv("PUBLIC_BASE_URL") or None  # used to verify HubSpot v3 signatures
     redis_url: str = os.getenv("REDIS_URL", "redis://localhost:6379/0")
 
 

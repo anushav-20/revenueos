@@ -31,6 +31,7 @@ RevenueOS connects CRM, outreach, product analytics and activity data into one r
 ## Contents
 
 - [Why I built this](#why-i-built-this)
+- [Screenshots](#screenshots)
 - [Features](#features)
 - [How it works (diagrams)](#how-it-works)
 - [Quick start](#quick-start)
@@ -52,6 +53,26 @@ I built RevenueOS for a very common problem: five tools hold five versions of th
 - **Explicit conflict rules:** the highest-priority source wins, ties go to the newest value, and every override is logged.
 - **Resilient:** a bad record is counted and skipped, a rate limit is waited out, and a failing page is retried without redoing finished pages.
 - **Observable:** run history, freshness, failure alerts and an audit trail.
+
+## Screenshots
+
+These are real screenshots of the running API: Swagger UI (`/docs`) calling the endpoints against seeded demo data (Claude is not configured, so AI fields come from the built-in fallbacks).
+
+| API overview (Swagger UI) | Webhook ingestion |
+| --- | --- |
+| ![API overview (Swagger UI)](docs/screenshots/api-overview.webp) | ![Webhook ingestion](docs/screenshots/webhook-ingest.webp) |
+
+| Field-level conflict log | Data quality report |
+| --- | --- |
+| ![Field-level conflict log](docs/screenshots/conflicts.webp) | ![Data quality report](docs/screenshots/quality-report.webp) |
+
+| Pipeline run monitoring | Failure and freshness alerts |
+| --- | --- |
+| ![Pipeline run monitoring](docs/screenshots/pipeline-monitoring.webp) | ![Failure and freshness alerts](docs/screenshots/alerts.webp) |
+
+| Revenue analytics: funnel and win rate | |
+| --- | --- |
+| ![Revenue analytics: funnel and win rate](docs/screenshots/revenue-analytics.webp) | |
 
 ## Features
 

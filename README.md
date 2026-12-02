@@ -207,6 +207,25 @@ app/main.py               # FastAPI routes, webhooks, metrics
 tests                     # Pytest suite (Postgres and Airflow tests are separate CI jobs)
 ```
 
+## Architecture
+
+- `app/connectors/`: Base connector, token bucket, HubSpot and REST connectors
+- `app/pipeline.py`: Incremental ingestion with retry, run records and Prometheus metrics
+- `app/merge.py`: Entity resolution, conflict resolution and lineage
+- `app/jobs.py`: Ingest, quality and freshness-gate jobs shared by Celery and Airflow
+- `dags/revenueos_ingest.py`: Airflow DAG
+- `app/quality.py`: Validation and quality scores
+- `app/ai.py`: Industry, summary and activity classification
+- `app/sync.py`: Outbound change-only sync
+- `app/monitoring.py`: Freshness and alerts
+- `app/analytics.py`: Funnel and revenue reports
+- `app/security.py`: API key and webhook signatures
+- `app/models.py`: Unified schema, lineage, sync state, run history, audit
+- `app/main.py`: FastAPI routes, webhooks, metrics
+- `tests`: Pytest suite (Postgres and Airflow tests are separate CI jobs)
+
+More detail, including the reasoning behind the main choices, is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) and [`docs/DECISIONS.md`](docs/DECISIONS.md).
+
 ## Testing
 
 **22 automated tests**: 20 run in the main CI job, 1 needs PostgreSQL and 1 needs Airflow, each in its own CI job.
@@ -274,6 +293,12 @@ All configuration is read from environment variables in `app/config.py`. Copy `.
 - **AWS:** the same image runs on ECS Fargate or App Runner. Use RDS PostgreSQL for `DATABASE_URL` and ElastiCache Redis for `REDIS_URL`, and run the worker as a second service from the same image.
 - **Monitoring:** Prometheus scrapes `/metrics` (see `monitoring/prometheus.yml`); add it as a Grafana data source.
 - **CI:** `.github/workflows/ci.yml` runs the tests and builds the Docker image.
+
+## Extending the project
+
+- **New source system:** subclass the base connector in `app/connectors/` (rate limiting and retries come from the base class).
+- **New quality rule:** add it to `app/quality.py`.
+- **New report:** add a function in `app/analytics.py` and a route in `app/main.py`.
 
 ## Future improvements
 
